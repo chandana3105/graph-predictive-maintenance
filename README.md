@@ -1,97 +1,113 @@
 # Graph-Based Predictive Maintenance
 
-Industrial assets are modelled as nodes in a dependency graph, a **graph neural network** (PyTorch Geometric) ranks each asset's risk of failing soon, and maintenance policies driven by that risk are compared against **rule-based baselines** in a **Gym** simulation of the plant.
+In a factory, machines depend on each other. If a compressor starts wearing out, the machines it supplies run under stress and wear out faster too. This project models a plant as a graph of connected machines, trains a graph neural network to rank which machines are most likely to fail soon, and then tests maintenance strategies built on that ranking against simpler rule-based ones in a Gym simulation.
 
-## The plant
+## The simulated plant
 
-`pm/plant.py` simulates a plant built with **NetworkX**: 4 shared utilities (compressors, power units) feed the first stage of 5 production lines, and each line is a chain of 5 stages (29 assets). Each plant seed wires the utilities differently and gives every asset its own wear rate.
+The plant is built with NetworkX. Four shared utilities (think compressors and power units) feed the first stage of five production lines, and each line is a chain of five stages, for 29 machines in total. Every random seed wires the utilities a little differently and gives each machine its own wear rate, so different seeds behave like different plants.
 
-- **Hidden health** decays every step. An asset whose suppliers are worn or down runs under stress and wears up to 3.5× faster. That coupling through the graph is the signal a GNN can use and a per-asset model can't.
-- **Sensors** (vibration, temperature, motor current) are noisy functions of health and supplier stress. Health itself is never observed.
-- **Failure** takes an asset down for 6 steps. **Planned maintenance** takes it down for 1 step and restores it to new. A line produces only while every stage and its utilities are up.
+Each machine has a health value that drops a little every step. The key part is that a machine whose suppliers are worn or broken down wears faster, up to 3.5 times the normal rate. That link between connected machines is information a graph model can pick up and a model looking at one machine at a time cannot.
 
-## Fault-risk models
+The models never see health directly. They only see three noisy sensors per machine: vibration, temperature and motor current. When a machine fails it is down for 6 steps. Planned maintenance takes it down for just 1 step and resets it to new. A production line only produces while every one of its stages and the utilities feeding it are running.
 
-Each snapshot is a PyG `Data` graph: 12 features per asset from an 8-step sensor window (current value, window mean, trend, time since maintenance, asset type, down flag). The label is whether the asset fails within the next 15 steps.
+## Predicting failures
 
-| Model | What it sees |
-|-------|--------------|
-| **GNN** (`FaultRiskGNN`) | 3 residual GraphSAGE layers over the undirected asset graph, then a per-node head |
-| **MLP** (`FaultRiskMLP`) | The same features, no edges. This ablation measures what the graph adds |
-| **Vibration rule** | Ranks assets by current vibration |
+Each snapshot of the plant becomes a PyTorch Geometric graph. Every machine gets 12 features from its last 8 sensor readings: the latest values, the averages, the trends, how long since it was last maintained, whether it is a utility, and whether it is currently down. The label is whether the machine fails in the next 15 steps.
 
-Training, validation and test data come from **different plants** (seeds 0-11 / 100-101 / 200-203), so test scores measure generalisation to unseen wiring, not memorised assets.
+I compared three ways of ranking risk:
 
-## Maintenance policies (Gym environment)
+| Approach | What it uses |
+|----------|--------------|
+| GNN | Three GraphSAGE layers with residual connections over the machine graph, then a prediction for each machine |
+| MLP | The exact same features but no graph, to measure what the connections add |
+| Vibration rule | Ranks machines by their current vibration reading |
 
-`pm/env.py` is a Gymnasium environment (the maintained successor of OpenAI Gym, same API) with one maintenance crew. Observation: per-asset features. Action: `Discrete(30)`, either do nothing or maintain one asset. Reward per step: +1 per running line, −3 per maintenance, −20 per failure, over 400-step episodes.
+Training, validation and test data come from different plants (seeds 0 to 11, 100 and 101, and 200 to 203). That way the test results show how well the models handle a plant they have never seen, not how well they remember specific machines.
 
-Policies: **run-to-failure**; **scheduled** (service the asset longest since maintenance every *k* steps); **vibration threshold**; **MLP risk** and **GNN risk** (service the riskiest asset once its predicted risk crosses a threshold). Every interval and threshold is tuned on validation plants, then all policies are scored on the same 4 test plants × 5 episodes.
+## Choosing maintenance actions
+
+`pm/env.py` is a Gymnasium environment. Gymnasium is the maintained version of OpenAI Gym and uses the same interface. There is one maintenance crew, so each step the policy can either do nothing or service one machine. The reward each step is plus 1 for every line that is running, minus 3 for a maintenance job, and minus 20 for a failure. Episodes are 400 steps long.
+
+The policies I compared:
+
+- Run to failure: never do planned maintenance.
+- Scheduled: every few steps, service whichever machine has gone longest without it.
+- Vibration threshold: service the machine with the highest vibration once it passes a threshold.
+- MLP risk and GNN risk: service the machine with the highest predicted risk once it passes a threshold.
+
+Each policy's threshold or interval was tuned on the validation plants. Then every policy was scored on the same 4 test plants, 5 episodes each.
 
 ## Results
 
-Reproduce with `python -m pm.train --scenario <name>` then `python -m pm.evaluate --scenario <name>`. Raw numbers are in `results/`.
+To reproduce these, run `python -m pm.train --scenario clean` and then `python -m pm.evaluate --scenario clean`, and the same with `--scenario noisy`. The raw numbers are saved in `results/`.
 
-### Fault-risk ranking (test plants)
+I ran two versions of the plant. In the clean one the sensors have very little noise. In the noisy one the sensor noise is four times higher, which is closer to real equipment.
 
-P@3 is precision@3: of the 3 assets ranked riskiest in a snapshot, the share that fail within the horizon (snapshots with at least one failure).
+### How well each model ranks risk on the test plants
 
-| Scenario | Model | ROC-AUC | PR-AUC | P@3 |
+Precision at 3 means: of the three machines ranked riskiest at a given moment, how many actually failed within the next 15 steps.
+
+| Sensors | Model | ROC-AUC | PR-AUC | Precision at 3 |
 |----------|-------|--------:|-------:|----:|
-| clean sensors | vibration rule | 0.981 | 0.899 | 0.839 |
-| | MLP | 0.987 | 0.924 | 0.856 |
-| | **GNN** | **0.990** | **0.935** | **0.870** |
-| noisy sensors | vibration rule | 0.966 | 0.838 | 0.793 |
-| | MLP | 0.981 | 0.898 | 0.835 |
-| | **GNN** | **0.985** | **0.915** | **0.854** |
+| Clean | Vibration rule | 0.981 | 0.899 | 0.839 |
+| Clean | MLP | 0.987 | 0.924 | 0.856 |
+| Clean | GNN | 0.990 | 0.935 | 0.870 |
+| Noisy | Vibration rule | 0.966 | 0.838 | 0.793 |
+| Noisy | MLP | 0.981 | 0.898 | 0.835 |
+| Noisy | GNN | 0.985 | 0.915 | 0.854 |
 
-The GNN ranks risk best in both scenarios, ahead of the MLP that sees the same features without edges. With noisy sensors its PR-AUC lead over the vibration rule grows from +0.036 to +0.077.
+The GNN ranks risk best in both versions, and it beats the MLP that has the same features without the graph. Its lead over the vibration rule roughly doubles when the sensors get noisy, from 0.036 to 0.077 in PR-AUC.
 
-### Maintenance policies (mean over 20 test episodes)
+### How each maintenance policy performs on the test plants
 
-| Scenario | Policy | Reward (± sd) | Failures | Maintenance actions | Line availability |
+These are averages over 20 test episodes. The number in brackets is the standard deviation of the reward.
+
+| Sensors | Policy | Reward | Failures | Maintenance jobs | Line uptime |
 |----------|--------|--------------:|---------:|--------:|------:|
-| both | run to failure | −2101.8 ± 118.1 | 164.5 | 0 | 59.4% |
-| both | scheduled (every 2 steps) | 662.8 ± 89.1 | 19.6 | 200.0 | 82.8% |
-| clean | vibration > 1.6 | 1247.0 ± 29.4 | 0.1 | 184.2 | 90.0% |
-| clean | MLP risk > 0.99 | 1246.9 ± 29.6 | 0.5 | 181.7 | 90.1% |
-| clean | GNN risk > 0.99 | 1239.1 ± 26.2 | 0.1 | 185.4 | 89.9% |
-| noisy | vibration > 1.6 | 1211.7 ± 29.8 | 0.1 | 191.9 | 89.5% |
-| noisy | MLP risk > 0.95 | 1222.6 ± 30.7 | 0.1 | 189.5 | 89.7% |
-| noisy | GNN risk > 0.98 | 1210.3 ± 32.9 | 0.5 | 190.4 | 89.5% |
+| Both | Run to failure | -2101.8 (118.1) | 164.5 | 0 | 59.4% |
+| Both | Scheduled, every 2 steps | 662.8 (89.1) | 19.6 | 200.0 | 82.8% |
+| Clean | Vibration over 1.6 | 1247.0 (29.4) | 0.1 | 184.2 | 90.0% |
+| Clean | MLP risk over 0.99 | 1246.9 (29.6) | 0.5 | 181.7 | 90.1% |
+| Clean | GNN risk over 0.99 | 1239.1 (26.2) | 0.1 | 185.4 | 89.9% |
+| Noisy | Vibration over 1.6 | 1211.7 (29.8) | 0.1 | 191.9 | 89.5% |
+| Noisy | MLP risk over 0.95 | 1222.6 (30.7) | 0.1 | 189.5 | 89.7% |
+| Noisy | GNN risk over 0.98 | 1210.3 (32.9) | 0.5 | 190.4 | 89.5% |
 
-### What the results say
+### What I take from this
 
-- **Condition-based maintenance is the big win.** Any policy that watches the sensors cuts failures from 164 to under 1 per episode and lifts line availability from 59% to about 90%. Fixed schedules can't keep up with 29 assets on one crew.
-- **Better risk ranking did not turn into lower cost here.** The vibration rule, MLP and GNN policies are within one standard deviation of each other in both scenarios. Once failures are near zero, the only thing left to optimise is how late each asset can be serviced, and this simulator's vibration signal (which grows with the square of wear) already tracks that well. A tuned threshold on it is a strong baseline.
-- **Where the GNN would matter more:** settings where a single asset's sensors are a weak signal (sparser sensing, more noise, slower-developing faults) or where the decision has to weigh downstream impact. The current policies maintain the riskiest asset but don't value how many lines its failure would stop. Both are natural next steps.
+Watching the sensors is what matters most. Every policy that does it cuts failures from about 164 per episode to less than one, and raises line uptime from 59% to about 90%. A fixed schedule can't keep up with 29 machines and one crew.
 
-## Run it
+The better ranking from the GNN did not make maintenance cheaper here. The vibration rule, the MLP and the GNN policies all land within one standard deviation of each other in both versions. Once failures are close to zero, the only thing left to improve is how late you can safely service each machine, and in this simulator the vibration reading, which grows with the square of the wear, already tracks that very well. A well-tuned threshold on it is a hard baseline to beat.
+
+I'd expect the graph to matter more in settings where one machine's sensors say less about its condition, such as sparser sensors, more noise, or faults that build up slowly, or where a decision should account for how many lines a failure would stop. The current policies only look at which machine is riskiest, not at how much damage its failure would cause. Both of those are the next things I'd try.
+
+## Running it
 
 ```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+python -m venv .venv
+source .venv/bin/activate       # on Windows: .venv\Scripts\activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 
-python -m pm.train --scenario clean       # ~4 min on CPU; writes models/ and results/
-python -m pm.evaluate --scenario clean    # ~3 min
+python -m pm.train --scenario clean       # about 4 minutes on a CPU
+python -m pm.evaluate --scenario clean    # about 3 minutes
 pytest
 ```
 
-## Layout
+## Files
 
 | File | Purpose |
 |------|---------|
-| `pm/plant.py` | Asset graph (NetworkX), degradation with graph coupling, sensors, failures |
-| `pm/features.py` | Sensor-window node features |
-| `pm/data.py` | Labelled PyG graph snapshots from simulation |
-| `pm/models.py` | GraphSAGE GNN and MLP ablation |
-| `pm/train.py` | Training, ranking metrics (ROC-AUC, PR-AUC, precision@k) |
-| `pm/env.py` | Gymnasium maintenance environment |
-| `pm/policies.py` | Run-to-failure, scheduled, vibration-threshold and model-risk policies |
-| `pm/evaluate.py` | Tune on validation plants, compare on test plants |
-| `tests/` | Graph structure, stress coupling, failure/repair, labels, model shapes, Gym API check |
+| `pm/plant.py` | The machine graph, wear that spreads through connections, sensors and failures |
+| `pm/features.py` | Builds each machine's features from its recent sensor readings |
+| `pm/data.py` | Generates labelled graph snapshots from the simulator |
+| `pm/models.py` | The GraphSAGE GNN and the MLP comparison model |
+| `pm/train.py` | Training and the ranking metrics |
+| `pm/env.py` | The Gymnasium maintenance environment |
+| `pm/policies.py` | Run to failure, scheduled, vibration threshold and model-based policies |
+| `pm/evaluate.py` | Tunes each policy on validation plants and compares them on test plants |
+| `tests/` | Checks the graph layout, the wear coupling, failure and repair, labels, model outputs and the Gym interface |
 
-## Stack
+## Built with
 
-Python · PyTorch · PyTorch Geometric · NetworkX · Gymnasium (OpenAI Gym API) · NumPy · scikit-learn · pytest
+Python, PyTorch, PyTorch Geometric, NetworkX, Gymnasium, NumPy, scikit-learn and pytest.
