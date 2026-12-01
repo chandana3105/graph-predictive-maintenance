@@ -1,0 +1,37 @@
+{
+  "run_to_failure": {
+    "reward": -2101.85,
+    "failures": 164.5,
+    "maintenance": 0.0,
+    "availability": 0.5940749999999999,
+    "reward_std": 118.10473106527104
+  },
+  "scheduled(every 2)": {
+    "reward": 662.75,
+    "failures": 19.65,
+    "maintenance": 200.0,
+    "availability": 0.827875,
+    "reward_std": 89.13073263470912
+  },
+  "vibration>1.6": {
+    "reward": 1211.65,
+    "failures": 0.15,
+    "maintenance": 191.9,
+    "availability": 0.8951749999999998,
+    "reward_std": 29.813210159256585
+  },
+  "MLP risk>0.95": {
+    "reward": 1222.6,
+    "failures": 0.15,
+    "maintenance": 189.5,
+    "availability": 0.8970500000000001,
+    "reward_std": 30.708956348270775
+  },
+  "GNN risk>0.98": {
+    "reward": 1210.3,
+    "failures": 0.45,
+    "maintenance": 190.4,
+    "availability": 0.8952499999999999,
+    "reward_std": 32.90455895464943
+  }
+}
